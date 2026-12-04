@@ -80,6 +80,46 @@ namespace QuantConnect.Tests.Engine.DataFeeds.Enumerators
             Assert.AreEqual(expectedDistribution, dividend.Distribution);
         }
 
+        [TestCase(DataNormalizationMode.TotalReturn, false, 0.2, 10.2)]
+        [TestCase(DataNormalizationMode.TotalReturn, true, 0.2, 10.2)]
+        [TestCase(DataNormalizationMode.Raw, true, 2, 8)]
+        [TestCase(DataNormalizationMode.Adjusted, true, 2, 8)]
+        [TestCase(DataNormalizationMode.SplitAdjusted, true, 2, 8)]
+        public void DividendsAcrossSplit(DataNormalizationMode mode, bool splitOnMonday,
+            decimal expectedFirstDividendSum, decimal expectedFinalPrice)
+        {
+            var friday = new DateTime(2018, 6, 1);
+            var monday = friday.AddDays(3);
+            var tuesday = monday.AddDays(1);
+            var wednesday = tuesday.AddDays(1);
+
+            // Both cash dividends are $2. The 10-for-1 split takes effect on Monday or Tuesday.
+            var factors = new CorporateFactorProvider("AAPL", new[]
+            {
+                new CorporateFactorRow(friday, 0.98m * 0.8m, 0.1m, 100m),
+                new CorporateFactorRow(monday, 0.8m, splitOnMonday ? 1m : 0.1m, splitOnMonday ? 9.8m : 98m),
+                new CorporateFactorRow(tuesday, 0.8m, 1m, 10m),
+                new CorporateFactorRow(wednesday, 1m, 1m, 8m)
+            });
+            var config = new SubscriptionDataConfig(typeof(TradeBar), Symbols.AAPL, Resolution.Daily, TimeZones.NewYork,
+                TimeZones.NewYork, false, false, false, dataNormalizationMode: mode);
+            var provider = new DividendEventProvider();
+            provider.Initialize(config, new TestFactorFileProvider { FactorFile = factors }, TestGlobals.MapFileProvider, friday);
+
+            Dividend[] DividendsOn(DateTime date) =>
+                provider.GetEvents(new NewTradableDateEventArgs(date, null, Symbols.AAPL, null)).Cast<Dividend>().ToArray();
+
+            Assert.IsEmpty(DividendsOn(friday));
+            Assert.AreEqual(2m, DividendsOn(monday).Single().Distribution);
+            Assert.AreEqual(expectedFirstDividendSum, config.SumOfDividends);
+            Assert.IsEmpty(DividendsOn(tuesday));
+            Assert.AreEqual(2m, DividendsOn(wednesday).Single().Distribution);
+            Assert.AreEqual(expectedFirstDividendSum + 2m, config.SumOfDividends);
+
+            var bar = new TradeBar(wednesday, Symbols.AAPL, 8m, 8m, 8m, 8m, 100m);
+            Assert.AreEqual(expectedFinalPrice, bar.Normalize(factors.GetPriceFactor(wednesday, mode), mode, config.SumOfDividends).Price);
+        }
+
         [Test]
         public void ThrowsWhenEmptyReferencePrice()
         {
